@@ -1,10 +1,11 @@
-name: Sync Soc-Freqcap Stable
+name: Sync Soc-Freqcap
 
 on:
   push:
     branches: [ main ]
   schedule:
-    - cron: '0 */6 * * *'
+    # 每 2 小时执行一次，设定在 15 分避开 GitHub Actions 整点任务排队拥堵
+    - cron: '15 */2 * * *'
   workflow_dispatch:
 
 permissions:
@@ -28,6 +29,7 @@ jobs:
 
           REPO = "Mess1on/Soc-Freqcap"
           UPSTREAM_DIR = "/tmp/upstream"
+          RELEASES_DIR = os.path.join(UPSTREAM_DIR, "releases")
 
           with open(os.path.join(UPSTREAM_DIR, "update.json"), "r", encoding="utf-8") as f:
               data = json.load(f)
@@ -35,23 +37,42 @@ jobs:
           version = data["version"].strip()
           version_code = data["versionCode"]
 
-          if not re.fullmatch(r"V\d+(\.\d+)+", version, re.IGNORECASE):
-              print(f"Skip pre-release version: {version}")
-              sys.exit(0)
+          # 寻找 releases 目录下对应的 zip 文件
+          # 作者有时候用空格（如 V2.5 Beta1），但在文件名中经常转为下划线（如 V2.5_Beta1.zip）
+          candidates = [
+              f"Soc智能限频_{version}.zip",
+              f"Soc智能限频_{version.replace(' ', '_')}.zip",
+              f"Soc智能限频_{version.replace('_', ' ')}.zip",
+          ]
 
-          safe_ver = version.replace(" ", "_")
-          filename = f"Soc智能限频_{safe_ver}.zip"
-          zip_path = os.path.join(UPSTREAM_DIR, "releases", filename)
-          if not os.path.isfile(zip_path):
-              print(f"Skip update, zip file not found: {filename}")
-              sys.exit(0)
+          found_file = None
+          for c in candidates:
+              if os.path.isfile(os.path.join(RELEASES_DIR, c)):
+                  found_file = c
+                  break
+
+          # 如果候选未直接命中，遍历 releases 目录做模糊正则比对
+          if not found_file and os.path.isdir(RELEASES_DIR):
+              norm_ver = re.sub(r'[\s_]+', '', version).lower()
+              for f_name in os.listdir(RELEASES_DIR):
+                  if f_name.endswith(".zip"):
+                      norm_fname = re.sub(r'[\s_]+', '', f_name).lower()
+                      if norm_ver in norm_fname:
+                          found_file = f_name
+                          break
+
+          if not found_file:
+              print(f"Error: Zip file for version '{version}' not found in releases directory!")
+              sys.exit(1)
+
+          print(f"Found target release file: {found_file}")
 
           P = "https:" + "//"
           GH = "github" + ".com"
           RAW = "raw.githubusercontent" + ".com"
           PROXY = "gh-proxy" + ".com"
 
-          raw_zip_url = f"{P}{RAW}/{REPO}/main/releases/{urllib.parse.quote(filename)}"
+          raw_zip_url = f"{P}{RAW}/{REPO}/main/releases/{urllib.parse.quote(found_file)}"
           raw_log_url = f"{P}{RAW}/{REPO}/main/CHANGELOG.md"
 
           new_manifest = {
@@ -72,6 +93,6 @@ jobs:
       - name: Commit and push if changed
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@://github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add update.json
-          git diff --staged --quiet || (git commit -m "chore: sync stable update.json" && git push)
+          git diff --staged --quiet || (git commit -m "chore: sync update.json (${{ github.sha }})" && git push)
