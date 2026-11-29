@@ -39,7 +39,8 @@ jobs:
               print(f"Skip pre-release version: {version}")
               sys.exit(0)
 
-          filename = f"Soc智能限频_{version}.zip"
+          safe_ver = version.replace(" ", "_")
+          filename = f"Soc智能限频_{safe_ver}.zip"
           zip_path = os.path.join(UPSTREAM_DIR, "releases", filename)
           if not os.path.isfile(zip_path):
               print(f"Skip update, zip file not found: {filename}")
