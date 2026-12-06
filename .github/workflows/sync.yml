@@ -22,10 +22,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          rm -rf /tmp/upstream
           gh repo clone Mess1on/Soc-Freqcap /tmp/upstream -- --depth=1
 
           python3 - << 'EOF'
-          import json, os, re, urllib.parse, sys
+          import json, os, re, urllib.parse, sys, zipfile
 
           REPO = "Mess1on/Soc-Freqcap"
           UPSTREAM_DIR = "/tmp/upstream"
@@ -37,35 +38,85 @@ jobs:
           version = data["version"].strip()
           version_code = data["versionCode"]
 
-          # 寻找 releases 目录下对应的 zip 文件
-          # 作者有时候用空格（如 V2.5 Beta1），但在文件名中经常转为下划线（如 V2.5_Beta1.zip）
-          candidates = [
-              f"Soc智能限频_{version}.zip",
-              f"Soc智能限频_{version.replace(' ', '_')}.zip",
-              f"Soc智能限频_{version.replace('_', ' ')}.zip",
-          ]
+          def find_zip_for_version(ver):
+              candidates = [
+                  f"Soc智能限频_{ver}.zip",
+                  f"Soc智能限频_{ver.replace(' ', '_')}.zip",
+                  f"Soc智能限频_{ver.replace('_', ' ')}.zip",
+              ]
+              for c in candidates:
+                  if os.path.isfile(os.path.join(RELEASES_DIR, c)):
+                      return c
 
-          found_file = None
-          for c in candidates:
-              if os.path.isfile(os.path.join(RELEASES_DIR, c)):
-                  found_file = c
-                  break
+              if os.path.isdir(RELEASES_DIR):
+                  norm_ver = re.sub(r'[\s_]+', '', ver).lower()
+                  for f_name in sorted(os.listdir(RELEASES_DIR)):
+                      if f_name.endswith(".zip"):
+                          norm_fname = re.sub(r'[\s_]+', '', f_name).lower()
+                          if norm_ver in norm_fname:
+                              return f_name
+              return None
 
-          # 如果候选未直接命中，遍历 releases 目录做模糊正则比对
-          if not found_file and os.path.isdir(RELEASES_DIR):
-              norm_ver = re.sub(r'[\s_]+', '', version).lower()
+          def read_zip_module_prop(zip_path):
+              meta = {}
+              try:
+                  with zipfile.ZipFile(zip_path, "r") as zf:
+                      prop_name = next(
+                          (n for n in zf.namelist() if n == "module.prop" or n.endswith("/module.prop")),
+                          None,
+                      )
+                      if prop_name:
+                          content = zf.read(prop_name).decode("utf-8", errors="replace")
+                          for line in content.splitlines():
+                              if "=" in line and not line.lstrip().startswith("#"):
+                                  k, v = line.split("=", 1)
+                                  meta[k.strip()] = v.strip()
+              except Exception as e:
+                  print(f"Warning: failed to read {zip_path}: {e}")
+              return meta
+
+          def find_latest_release_zip():
+              if not os.path.isdir(RELEASES_DIR):
+                  return None
+
+              best = None
               for f_name in os.listdir(RELEASES_DIR):
-                  if f_name.endswith(".zip"):
-                      norm_fname = re.sub(r'[\s_]+', '', f_name).lower()
-                      if norm_ver in norm_fname:
-                          found_file = f_name
-                          break
+                  if not f_name.endswith(".zip"):
+                      continue
+                  zip_path = os.path.join(RELEASES_DIR, f_name)
+                  if not os.path.isfile(zip_path):
+                      continue
 
+                  meta = read_zip_module_prop(zip_path)
+                  z_ver = meta.get("version") or re.sub(r'^Soc智能限频_|\.zip$', '', f_name).replace('_', ' ')
+                  try:
+                      z_code = int(meta.get("versionCode", 0))
+                  except ValueError:
+                      z_code = 0
+
+                  # 解析文件名中的数字作为同 versionCode 下的辅助排序依据
+                  nums = tuple(int(n) for n in re.findall(r'\d+', f_name))
+                  score = (z_code, nums, f_name)
+                  if best is None or score > best[0]:
+                      best = (score, f_name, z_ver, z_code)
+
+              return best[1:] if best else None
+
+          # 1. 优先匹配上游 update.json 指定的版本
+          found_file = find_zip_for_version(version)
+
+          # 2. 若上游 update.json 指向的版本未在 releases/ 提供 zip（例如仅提供网盘链接或 apk），
+          #    则回退到 releases/ 目录中实际存在的最新 zip，并从其 module.prop 同步真实的 version/versionCode
           if not found_file:
-              print(f"Error: Zip file for version '{version}' not found in releases directory!")
-              sys.exit(1)
-
-          print(f"Found target release file: {found_file}")
+              print(f"Warning: Zip file for upstream version '{version}' not found in releases directory.")
+              fallback = find_latest_release_zip()
+              if not fallback:
+                  print("Error: No valid zip files found in releases directory!")
+                  sys.exit(1)
+              found_file, version, version_code = fallback
+              print(f"Fallback to latest zip in releases/: {found_file} ({version}, versionCode={version_code})")
+          else:
+              print(f"Found target release file: {found_file}")
 
           P = "https:" + "//"
           GH = "github" + ".com"
